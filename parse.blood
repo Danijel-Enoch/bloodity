@@ -1,0 +1,631 @@
+/// Recursive-descent parser for Blood-EVM.
+///
+/// Statements are not separated by punctuation in Blood, and this parser does not track line
+/// breaks: it relies on the grammar being unambiguous without them, which holds because no
+/// statement in the subset can begin with a binary operator. The one case it cannot see is a
+/// bare path on its own line followed by a parenthesised expression on the next, which reads
+/// as a call; the subset has no use for a discarded bare path, so that is left as a known
+/// limit rather than a line-tracking lexer.
+///
+/// Tests: `parse_tests.blood`.
+namespace bloodity;
+
+/// A syntax failure, located at a byte offset in the source.
+@derive(std.Eq, std.Show)
+pub enum ParseError {
+    /// The parser wanted `want` and found something else.
+    Expected { want: str, at: u64 },
+    /// Valid Blood that Blood-EVM does not cover. Never a silent mistranslation.
+    Unsupported { what: str, at: u64 },
+    /// The source did not tokenize.
+    Lexical { at: u64 },
+}
+
+/// The byte offset a [[ParseError]] points at.
+pub fn ParseError.at(e: ParseError) -> u64 {
+    match e {
+        .Expected { at, .. } => at
+        .Unsupported { at, .. } => at
+        .Lexical { at } => at
+    }
+}
+
+/// A one-line description of a [[ParseError]], without the location.
+pub fn ParseError.message(e: ParseError) -> str {
+    match e {
+        .Expected { want, .. } => "expected ${want}"
+        .Unsupported { what, .. } => "${what} is outside the Blood-EVM subset"
+        .Lexical { .. } => "could not tokenize"
+    }
+}
+
+priv struct Parser {
+    src: str
+    toks: Vec<Token>
+    pos: u64
+}
+
+priv fn Parser.kind(p: Parser) -> Tok {
+    p.toks[p.pos].kind
+}
+
+priv fn Parser.offset(p: Parser) -> u64 {
+    p.toks[p.pos].start
+}
+
+priv fn Parser.text(p: Parser) -> str {
+    p.toks[p.pos].text(p.src)
+}
+
+/// Whether the current token is the identifier `word`. Keywords are not lexed specially, so
+/// every keyword test goes through here.
+priv fn Parser.word(p: Parser, w: str) -> bool {
+    p.kind() == Tok.Ident && p.text() == w
+}
+
+priv fn Parser.bump(mut p: Parser) {
+    if p.kind() != Tok.End {
+        p.pos = p.pos + 1
+    }
+}
+
+priv fn Parser.eat(mut p: Parser, k: Tok) -> bool {
+    if p.kind() == k {
+        p.bump()
+        true
+    } else {
+        false
+    }
+}
+
+priv fn Parser.eat_word(mut p: Parser, w: str) -> bool {
+    if p.word(w) {
+        p.bump()
+        true
+    } else {
+        false
+    }
+}
+
+priv fn Parser.expect(mut p: Parser, k: Tok, want: str) fails { ParseError } {
+    if !p.eat(k) {
+        fail .Expected { want: want.clone(), at: p.offset() }
+    }
+}
+
+priv fn Parser.ident(mut p: Parser) -> str fails { ParseError } {
+    if p.kind() != Tok.Ident {
+        fail .Expected { want: "an identifier", at: p.offset() }
+    }
+    let name = p.text()
+    p.bump()
+    name
+}
+
+/// Collect consecutive `///` lines into one doc string, newline-separated.
+priv fn Parser.docs(mut p: Parser) -> str {
+    let out: str = ""
+    while p.kind() == Tok.Doc {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push(p.text().trim())
+        p.bump()
+    }
+    out
+}
+
+/// Parse `src` into a [[Contract]].
+pub fn parse(src: str) -> Contract fails { ParseError } {
+    let toks = match try { lex(src)? } {
+        .Ok(t) => t
+        .Err(e) => fail .Lexical { at: e.at() }
+    }
+    let p = Parser { src: src.clone(), toks: move toks, pos: 0 }
+    p.unit()?
+}
+
+priv fn Parser.unit(mut p: Parser) -> Contract fails { ParseError } {
+    let doc = p.docs()
+    if !p.eat_word("namespace") {
+        fail .Expected { want: "`namespace`", at: p.offset() }
+    }
+    let name = p.ident()?
+    // A namespace may be dotted; the last segment names the contract.
+    while p.eat(Tok.Dot) {
+        name = p.ident()?
+    }
+    let _ = p.eat(Tok.Colon)
+
+    let storage: Vec<Field> = []
+    let events: Vec<Event> = []
+    let errors: Vec<str> = []
+    let funcs: Vec<Func> = []
+
+    while p.kind() != Tok.End {
+        let item_doc = p.docs()
+        let storage_attr = false
+        while p.eat(Tok.At) {
+            let attr = p.ident()?
+            if attr == "storage" {
+                storage_attr = true
+            } else if attr == "derive" || attr == "indexed" || attr == "overflow" {
+                p.skip_attr_args()
+            } else {
+                fail .Unsupported { what: "the `@${attr}` attribute", at: p.offset() }
+            }
+        }
+        let exported = p.export_marker()
+        if p.eat_word("struct") {
+            let sname = p.ident()?
+            if !storage_attr {
+                fail .Unsupported { what: "`struct ${sname}` without `@storage`", at: p.offset() }
+            }
+            // One name, so `State.count` resolves the same way in every contract and a typo
+            // is a parse error rather than an unresolved path much later.
+            if sname != "State" {
+                fail .Unsupported { what: "a `@storage` struct named `${sname}` rather than `State`", at: p.offset() }
+            }
+            p.fields(mut storage)?
+        } else if p.eat_word("enum") {
+            let ename = p.ident()?
+            let _ = ename
+            p.variants(mut errors)?
+        } else if p.eat_word("event") {
+            let evname = p.ident()?
+            p.expect(Tok.LParen, "`(`")?
+            let params = p.params(Tok.RParen)?
+            events.push(Event { name: evname, doc: item_doc.clone(), params: move params })
+        } else if p.eat_word("fn") {
+            funcs.push(p.func(item_doc.clone(), exported)?)
+        } else if p.eat_word("const") {
+            fail .Unsupported { what: "`const`", at: p.offset() }
+        } else {
+            fail .Expected { want: "`struct`, `enum`, `event` or `fn`", at: p.offset() }
+        }
+    }
+    Contract {
+        name: move name
+        doc: move doc
+        storage: move storage
+        events: move events
+        errors: move errors
+        funcs: move funcs
+    }
+}
+
+/// Consume `pub` or `priv`, reporting whether the item is exported. A bare item is private.
+priv fn Parser.export_marker(mut p: Parser) -> bool {
+    if p.eat_word("pub") {
+        true
+    } else {
+        let _ = p.eat_word("priv")
+        false
+    }
+}
+
+/// Skip a balanced `( .. )` attribute argument list.
+priv fn Parser.skip_attr_args(mut p: Parser) {
+    if p.kind() != Tok.LParen {
+        return
+    }
+    let depth: u64 = 0
+    while p.kind() != Tok.End {
+        if p.kind() == Tok.LParen {
+            depth = depth + 1
+        } else if p.kind() == Tok.RParen {
+            depth = depth - 1
+            if depth == 0 {
+                p.bump()
+                return
+            }
+        }
+        p.bump()
+    }
+}
+
+priv fn Parser.fields(mut p: Parser, mut out: Vec<Field>) fails { ParseError } {
+    p.expect(Tok.LBrace, "`{`")?
+    while !p.eat(Tok.RBrace) {
+        if p.kind() == Tok.End {
+            fail .Expected { want: "`}`", at: p.offset() }
+        }
+        let doc = p.docs()
+        let exported = p.export_marker()
+        let name = p.ident()?
+        p.expect(Tok.Colon, "`:`")?
+        let ty = p.ty()?
+        let _ = p.eat(Tok.Comma)
+        out.push(Field { name: move name, ty: move ty, exported: exported, doc: move doc })
+    }
+}
+
+priv fn Parser.variants(mut p: Parser, mut out: Vec<str>) fails { ParseError } {
+    p.expect(Tok.LBrace, "`{`")?
+    while !p.eat(Tok.RBrace) {
+        if p.kind() == Tok.End {
+            fail .Expected { want: "`}`", at: p.offset() }
+        }
+        let _ = p.docs()
+        let name = p.ident()?
+        if p.kind() == Tok.LBrace {
+            fail .Unsupported { what: "an enum variant with fields", at: p.offset() }
+        }
+        let _ = p.eat(Tok.Comma)
+        out.push(move name)
+    }
+}
+
+priv fn Parser.params(mut p: Parser, close: Tok) -> Vec<Param> fails { ParseError } {
+    let out: Vec<Param> = []
+    while !p.eat(close) {
+        if p.kind() == Tok.End {
+            fail .Expected { want: "`)`", at: p.offset() }
+        }
+        let indexed = false
+        while p.eat(Tok.At) {
+            let attr = p.ident()?
+            if attr == "indexed" {
+                indexed = true
+            } else {
+                p.skip_attr_args()
+            }
+        }
+        let name = p.ident()?
+        p.expect(Tok.Colon, "`:`")?
+        let ty = p.ty()?
+        let _ = p.eat(Tok.Comma)
+        out.push(Param { name: move name, ty: move ty, indexed: indexed })
+    }
+    out
+}
+
+priv fn Parser.func(mut p: Parser, move doc: str, exported: bool) -> Func fails { ParseError } {
+    let at = p.offset()
+    let name = p.ident()?
+    p.expect(Tok.LParen, "`(`")?
+    let params = p.params(Tok.RParen)?
+    let ret: Vec<Type> = []
+    if p.eat(Tok.Arrow) {
+        ret.push(p.ty()?)
+    }
+    let needs: Vec<str> = []
+    if p.eat_word("needs") {
+        p.expect(Tok.LBrace, "`{`")?
+        while !p.eat(Tok.RBrace) {
+            if p.kind() == Tok.End {
+                fail .Expected { want: "`}`", at: p.offset() }
+            }
+            let entry: str = ""
+            if p.eat_word("mut") {
+                entry.push("mut ")
+            }
+            entry.push(p.ident()?)
+            while p.eat(Tok.Dot) {
+                entry.push(".")
+                entry.push(p.ident()?)
+            }
+            let _ = p.eat(Tok.Comma)
+            needs.push(move entry)
+        }
+    }
+    let fails_names: Vec<str> = []
+    if p.eat_word("fails") {
+        p.expect(Tok.LBrace, "`{`")?
+        while !p.eat(Tok.RBrace) {
+            if p.kind() == Tok.End {
+                fail .Expected { want: "`}`", at: p.offset() }
+            }
+            fails_names.push(p.ident()?)
+            let _ = p.eat(Tok.Comma)
+        }
+    }
+    if p.word("ensures") {
+        fail .Unsupported { what: "`ensures`", at: p.offset() }
+    }
+    let body = p.block()?
+    Func {
+        name: move name
+        doc: move doc
+        exported: exported
+        params: move params
+        ret: move ret
+        needs: move needs
+        fails: move fails_names
+        body: move body
+        at: at
+    }
+}
+
+priv fn Parser.ty(mut p: Parser) -> Type fails { ParseError } {
+    let at = p.offset()
+    let name = p.ident()?
+    if name == "Map" {
+        p.expect(Tok.Lt, "`<`")?
+        let k = p.ty()?
+        p.expect(Tok.Comma, "`,`")?
+        let v = p.ty()?
+        p.expect(Tok.Gt, "`>`")?
+        return Type.Map { key: Box.new(move k), value: Box.new(move v) }
+    }
+    if name == "Vec" {
+        p.expect(Tok.Lt, "`<`")?
+        let item = p.ty()?
+        p.expect(Tok.Gt, "`>`")?
+        return Type.List { item: Box.new(move item) }
+    }
+    if name == "address" { return Type.Address }
+    if name == "bool" { return Type.Bool }
+    if name == "bytes32" { return Type.Bytes32 }
+    if name == "bytes" { return Type.Bytes }
+    if name == "str" { return Type.Text }
+    if int_suffix(name, "u") is .Some(bits) {
+        return Type.Uint { bits: bits }
+    }
+    if int_suffix(name, "i") is .Some(bits) {
+        return Type.Int { bits: bits }
+    }
+    if name.byte(0) >= 'A' && name.byte(0) <= 'Z' {
+        return Type.Named { name: move name }
+    }
+    fail .Unsupported { what: "the type `${name}`", at: at }
+}
+
+/// `u256` -> 256, if the width is a legal EVM width.
+priv fn int_suffix(name: str, prefix: str) -> Option<u64> {
+    if !name.starts_with(prefix) || name.len() <= prefix.len() {
+        return .None
+    }
+    let digits = name[prefix.len()..name.len()]
+    let bits = std.num.parse_u64(digits) ?? 0
+    if bits == 0 || bits > 256 || bits % 8 != 0 {
+        return .None
+    }
+    .Some(bits)
+}
+
+priv fn Parser.block(mut p: Parser) -> Vec<Stmt> fails { ParseError } {
+    p.expect(Tok.LBrace, "`{`")?
+    let out: Vec<Stmt> = []
+    while !p.eat(Tok.RBrace) {
+        if p.kind() == Tok.End {
+            fail .Expected { want: "`}`", at: p.offset() }
+        }
+        out.push(p.stmt()?)
+    }
+    out
+}
+
+priv fn Parser.stmt(mut p: Parser) -> Stmt fails { ParseError } {
+    if p.eat_word("let") {
+        let _ = p.eat_word("mut")
+        let name = p.ident()?
+        let ty: Option<Type> = .None
+        if p.eat(Tok.Colon) {
+            ty = .Some(p.ty()?)
+        }
+        p.expect(Tok.Assign, "`=`")?
+        let value = p.expr()?
+        return Stmt.Let { name: move name, ty: move ty, value: move value }
+    }
+    if p.eat_word("assert") {
+        let cond = p.expr()?
+        let error: str = ""
+        if p.eat_word("else") {
+            p.expect(Tok.Dot, "`.`")?
+            error = p.ident()?
+        }
+        return Stmt.Assert { cond: move cond, error: move error }
+    }
+    if p.eat_word("return") {
+        let value: Vec<Expr> = []
+        if p.kind() != Tok.RBrace && p.kind() != Tok.End {
+            value.push(p.expr()?)
+        }
+        return Stmt.Return { value: move value }
+    }
+    if p.eat_word("emit") {
+        let name = p.ident()?
+        p.expect(Tok.LParen, "`(`")?
+        let args = p.args()?
+        return Stmt.Emit { event: move name, args: move args }
+    }
+    if p.eat_word("fail") {
+        p.expect(Tok.Dot, "`.`")?
+        let name = p.ident()?
+        return Stmt.Fail { error: move name }
+    }
+    if p.eat_word("if") {
+        return p.if_stmt()?
+    }
+    if p.word("while") || p.word("for") || p.word("loop") || p.word("match") {
+        fail .Unsupported { what: "`${p.text()}`", at: p.offset() }
+    }
+
+    let first = p.expr()?
+    let op = match p.kind() {
+        .Assign => "="
+        .PlusAssign => "+="
+        .MinusAssign => "-="
+        .StarAssign => "*="
+        .SlashAssign => "/="
+        _ => ""
+    }
+    if op.is_empty() {
+        return Stmt.Value { value: move first }
+    }
+    p.bump()
+    let value = p.expr()?
+    Stmt.Assign { target: move first, op: move op, value: move value }
+}
+
+priv fn Parser.if_stmt(mut p: Parser) -> Stmt fails { ParseError } {
+    let cond = p.expr()?
+    let then_body = p.block()?
+    let else_body: Vec<Stmt> = []
+    if p.eat_word("else") {
+        if p.eat_word("if") {
+            else_body.push(p.if_stmt()?)
+        } else {
+            else_body = p.block()?
+        }
+    }
+    Stmt.If { cond: move cond, then_body: move then_body, else_body: move else_body }
+}
+
+priv fn Parser.args(mut p: Parser) -> Vec<Expr> fails { ParseError } {
+    let out: Vec<Expr> = []
+    while !p.eat(Tok.RParen) {
+        if p.kind() == Tok.End {
+            fail .Expected { want: "`)`", at: p.offset() }
+        }
+        out.push(p.expr()?)
+        let _ = p.eat(Tok.Comma)
+    }
+    out
+}
+
+/// Binding power of a binary operator, or 0 if the token is not one.
+priv fn binding_power(k: Tok) -> u64 {
+    match k {
+        .OrOr => 1
+        .AndAnd => 2
+        .EqEq => 3
+        .BangEq => 3
+        .Lt => 3
+        .LtEq => 3
+        .Gt => 3
+        .GtEq => 3
+        .Pipe => 4
+        .Caret => 5
+        .Amp => 6
+        .Plus => 7
+        .Minus => 7
+        .Star => 8
+        .Slash => 8
+        .Percent => 8
+        _ => 0
+    }
+}
+
+priv fn op_text(k: Tok) -> str {
+    match k {
+        .OrOr => "||"
+        .AndAnd => "&&"
+        .EqEq => "=="
+        .BangEq => "!="
+        .Lt => "<"
+        .LtEq => "<="
+        .Gt => ">"
+        .GtEq => ">="
+        .Pipe => "|"
+        .Caret => "^"
+        .Amp => "&"
+        .Plus => "+"
+        .Minus => "-"
+        .Star => "*"
+        .Slash => "/"
+        .Percent => "%"
+        _ => ""
+    }
+}
+
+pub fn Parser.expr(mut p: Parser) -> Expr fails { ParseError } {
+    p.binary(1)?
+}
+
+/// Pratt loop: parse a unary operand, then absorb operators at or above `min_bp`.
+priv fn Parser.binary(mut p: Parser, min_bp: u64) -> Expr fails { ParseError } {
+    let lhs = p.unary()?
+    while true {
+        let bp = binding_power(p.kind())
+        if bp < min_bp || bp == 0 {
+            break
+        }
+        let op = op_text(p.kind())
+        p.bump()
+        let rhs = p.binary(bp + 1)?
+        lhs = Expr.Binary { op: move op, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }
+    }
+    lhs
+}
+
+priv fn Parser.unary(mut p: Parser) -> Expr fails { ParseError } {
+    if p.kind() == Tok.Bang || p.kind() == Tok.Minus {
+        let op = if p.kind() == Tok.Bang { "!" } else { "-" }
+        p.bump()
+        let operand = p.unary()?
+        return Expr.Unary { op: op, operand: Box.new(move operand) }
+    }
+    p.postfix()?
+}
+
+priv fn Parser.postfix(mut p: Parser) -> Expr fails { ParseError } {
+    let e = p.primary()?
+    while true {
+        if p.kind() == Tok.Dot {
+            p.bump()
+            let seg = p.ident()?
+            if e is .Path { parts } {
+                let grown = parts.clone()
+                grown.push(move seg)
+                e = Expr.Path { parts: move grown }
+            } else {
+                fail .Unsupported { what: "a field access on a temporary", at: p.offset() }
+            }
+        } else if p.kind() == Tok.LParen {
+            p.bump()
+            let args = p.args()?
+            e = Expr.Call { callee: Box.new(move e), args: move args }
+        } else if p.kind() == Tok.LBracket {
+            p.bump()
+            let key = p.expr()?
+            p.expect(Tok.RBracket, "`]`")?
+            e = Expr.Index { base: Box.new(move e), key: Box.new(move key) }
+        } else if p.kind() == Tok.Question {
+            fail .Unsupported { what: "`?` propagation", at: p.offset() }
+        } else {
+            break
+        }
+    }
+    e
+}
+
+priv fn Parser.primary(mut p: Parser) -> Expr fails { ParseError } {
+    let at = p.offset()
+    match p.kind() {
+        .Int => {
+            let t = p.text()
+            p.bump()
+            Expr.Int { text: move t }
+        }
+        .Hex => {
+            let t = p.text()
+            p.bump()
+            Expr.Hex { text: move t }
+        }
+        .Str => {
+            let t = p.text()
+            p.bump()
+            Expr.Str { text: move t }
+        }
+        .LParen => {
+            p.bump()
+            let inner = p.expr()?
+            p.expect(Tok.RParen, "`)`")?
+            inner
+        }
+        .Ident => {
+            let name = p.text()
+            if name == "true" || name == "false" {
+                p.bump()
+                return Expr.Bool { value: name == "true" }
+            }
+            p.bump()
+            let parts: Vec<str> = []
+            parts.push(move name)
+            Expr.Path { parts: move parts }
+        }
+        _ => fail .Expected { want: "an expression", at: at }
+    }
+}

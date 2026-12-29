@@ -1,13 +1,177 @@
-namespace bloodity
+/// Bloodity: a Blood-to-Solidity/Yul transpiler, written in Blood.
+///
+/// ```sh
+/// bloodity build counter.blood --target sol -o counter.sol
+/// bloodity check counter.blood
+/// ```
+///
+/// Tests: `main_tests.blood`.
+namespace bloodity;
 
-pub fn greet() -> str {
-    "hello from bloodity\n"
+/// The version this binary reports.
+pub const VERSION: str = "0.1.0"
+
+/// The usage text, printed for `help` and for every argument error.
+pub const USAGE: str = """
+usage:
+  bloodity build FILE [--target sol|yul] [-o OUT]
+  bloodity check FILE
+  bloodity version
+
+options:
+  --target sol|yul   output language (default: sol)
+  -o OUT             write to OUT instead of standard output
+"""
+
+/// What the argument list asks for.
+@derive(std.Eq, std.Show)
+pub struct Cmd {
+    /// `"build"`, `"check"`, `"version"`, `"help"` or `""` when the arguments are bad.
+    pub verb: str
+    pub path: str
+    /// `"sol"` or `"yul"`.
+    pub target: str
+    /// The `-o` destination, or `""` for standard output.
+    pub out: str
+    /// Why the arguments were rejected; empty when they were fine.
+    pub error: str
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+/// Parse an argument list. Never fails: a bad list comes back with `error` set.
+pub fn parse_args(args: Vec<str>) -> Cmd {
+    let bad = Cmd { verb: "", path: "", target: "sol", out: "", error: "" }
+    if args.is_empty() {
+        return Cmd { verb: "", path: "", target: "sol", out: "", error: "no command" }
+    }
+    let verb = args[0].clone()
+    if verb == "version" || verb == "--version" || verb == "-V" {
+        return Cmd { verb: "version", path: "", target: "sol", out: "", error: "" }
+    }
+    if verb == "help" || verb == "--help" || verb == "-h" {
+        return Cmd { verb: "help", path: "", target: "sol", out: "", error: "" }
+    }
+    if verb != "build" && verb != "check" {
+        return Cmd { verb: "", path: "", target: "sol", out: "", error: "unknown command `${verb}`" }
+    }
+
+    let path: str = ""
+    let target: str = "sol"
+    let out: str = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--target" || a == "-o" {
+            if i + 1 >= args.len() {
+                return Cmd { verb: "", path: "", target: "sol", out: "", error: "`${a}` needs a value" }
+            }
+            i = i + 1
+            if a == "-o" { out = args[i].clone() } else { target = args[i].clone() }
+        } else if a.starts_with("-") {
+            return Cmd { verb: "", path: "", target: "sol", out: "", error: "unknown option `${a}`" }
+        } else if path.is_empty() {
+            path = move a
+        } else {
+            return Cmd { verb: "", path: "", target: "sol", out: "", error: "more than one input file" }
+        }
+        i = i + 1
+    }
+    if path.is_empty() {
+        return Cmd { verb: "", path: "", target: "sol", out: "", error: "no input file" }
+    }
+    if target != "sol" && target != "yul" {
+        return Cmd { verb: "", path: "", target: "sol", out: "", error: "--target must be `sol` or `yul`, not `${target}`" }
+    }
+    let _ = bad
+    Cmd { verb: move verb, path: move path, target: move target, out: move out, error: "" }
 }
 
-test "greets" {
-    assert greet() == "hello from bloodity\n"
+/// Lower `src` to `target` (`"sol"` or `"yul"`).
+pub fn transpile(src: str, target: str) -> str fails { ParseError, SemaError } {
+    let unit = parse(src)?
+    match target {
+        "yul" => emit_yul(unit)?
+        _ => emit_solidity(unit)?
+    }
+}
+
+/// The outcome of lowering one file: an exit code and the text that goes with it.
+@derive(std.Eq, std.Show)
+pub struct Outcome {
+    pub code: u8
+    pub text: str
+}
+
+/// Lower one file's text, rendering any failure as a located diagnostic.
+///
+/// Every failure carries a byte offset or a name, so no outcome is ever a bare "it did not
+/// work": the caller always has somewhere to point.
+pub fn run_source(path: str, src: str, target: str) -> Outcome {
+    try {
+        Outcome { code: 0, text: transpile(src, target)? }
+    } catch {
+        ParseError.Expected { want, at } =>
+            syntax(path, src, ParseError.Expected { want: want.clone(), at: at })
+        ParseError.Unsupported { what, at } =>
+            syntax(path, src, ParseError.Unsupported { what: what.clone(), at: at })
+        ParseError.Lexical { at } => syntax(path, src, ParseError.Lexical { at: at })
+        SemaError.Unknown { name } => lowering(path, SemaError.Unknown { name: name.clone() })
+        SemaError.Untyped { what } => lowering(path, SemaError.Untyped { what: what.clone() })
+        SemaError.Unsupported { what } => lowering(path, SemaError.Unsupported { what: what.clone() })
+    }
+}
+
+/// A syntax failure, pointed at its line and column in the source.
+priv fn syntax(path: str, src: str, e: ParseError) -> Outcome {
+    Outcome { code: 1, text: render(path, src, e.at(), e.message()) }
+}
+
+/// A lowering failure. These name a symbol rather than a byte offset, so there is nothing to
+/// point a caret at.
+priv fn lowering(path: str, e: SemaError) -> Outcome {
+    Outcome { code: 1, text: "${path}: error: ${e.message()}\n" }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let cmd = parse_args(std.os.args())
+    if !cmd.error.is_empty() {
+        std.sys.Stdio.eprintln("bloodity: ${cmd.error}")
+        std.sys.Stdio.eprintln(USAGE.trim())
+        return 2
+    }
+    if cmd.verb == "version" {
+        std.sys.Stdio.write_out("bloodity ${VERSION}\n") ?? ()
+        return 0
+    }
+    if cmd.verb == "help" {
+        std.sys.Stdio.write_out(USAGE.trim()) ?? ()
+        std.sys.Stdio.write_out("\n") ?? ()
+        return 0
+    }
+
+    let src = try { std.sys.Fs.read_text(cmd.path)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("bloodity: cannot read `${cmd.path}`")
+            return 1
+        }
+    }
+    let result = run_source(cmd.path, src, cmd.target)
+    if result.code != 0 {
+        std.sys.Stdio.eprintln(result.text.trim())
+        return result.code
+    }
+    if cmd.verb == "check" {
+        std.sys.Stdio.eprintln("ok: ${cmd.path}")
+        return 0
+    }
+    if cmd.out.is_empty() {
+        std.sys.Stdio.write_out(result.text) ?? ()
+    } else {
+        try { std.sys.write_text(cmd.out, result.text)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("bloodity: cannot write `${cmd.out}`")
+                return 1
+            }
+        }
+    }
+    0
 }

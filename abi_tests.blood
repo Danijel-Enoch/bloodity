@@ -1,0 +1,47 @@
+namespace bloodity;
+
+priv fn param(name: str, move ty: Type) -> Param {
+    Param { name: name.clone(), ty: move ty, indexed: false }
+}
+
+test "known selectors match the published ERC-20 values" {
+    // These are the canonical mainnet selectors; a regression here breaks every client.
+    assert selector("transfer(address,uint256)") == "0xa9059cbb"
+    assert selector("balanceOf(address)") == "0x70a08231"
+    assert selector("approve(address,uint256)") == "0x095ea7b3"
+    assert selector("transferFrom(address,address,uint256)") == "0x23b872dd"
+    assert selector("totalSupply()") == "0x18160ddd"
+    assert selector("allowance(address,address)") == "0xdd62ed3e"
+}
+
+test "the Transfer topic matches the published value" {
+    assert topic("Transfer(address,address,uint256)")
+        == "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+    assert topic("Approval(address,address,uint256)")
+        == "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"
+}
+
+test "signatures use ABI spellings, not Blood ones" {
+    let ps: Vec<Param> = []
+    ps.push(param("to", Type.Address))
+    ps.push(param("amount", Type.Uint { bits: 256 }))
+    assert signature("transfer", ps)? == "transfer(address,uint256)"
+}
+
+test "a no-argument signature has empty parentheses" {
+    let ps: Vec<Param> = []
+    assert signature("totalSupply", ps)? == "totalSupply()"
+}
+
+test "dynamic arrays and strings get their ABI names" {
+    assert abi_type(Type.List { item: Box.new(Type.Address) })? == "address[]"
+    assert abi_type(Type.Text)? == "string"
+    assert abi_type(Type.Bytes)? == "bytes"
+    assert abi_type(Type.Bytes32)? == "bytes32"
+    assert abi_type(Type.Uint { bits: 8 })? == "uint8"
+}
+
+test "a mapping has no ABI spelling and is refused" {
+    let m = Type.Map { key: Box.new(Type.Address), value: Box.new(Type.Uint { bits: 256 }) }
+    assert try { abi_type(m)? } is .Err(e) && e.message() == "a mapping in an ABI signature cannot be lowered"
+}

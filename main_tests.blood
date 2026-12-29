@@ -1,0 +1,76 @@
+namespace bloodity;
+
+priv fn argv(items: Vec<str>) -> Vec<str> {
+    items.clone()
+}
+
+test "build takes a file, a target and an output path" {
+    let c = parse_args(argv(["build", "a.blood", "--target", "yul", "-o", "a.yul"]))
+    assert c.error == ""
+    assert c.verb == "build"
+    assert c.path == "a.blood"
+    assert c.target == "yul"
+    assert c.out == "a.yul"
+}
+
+test "the default target is Solidity" {
+    assert parse_args(argv(["build", "a.blood"])).target == "sol"
+}
+
+test "check needs no target" {
+    let c = parse_args(argv(["check", "a.blood"]))
+    assert c.error == ""
+    assert c.verb == "check"
+}
+
+test "version and help need no file" {
+    assert parse_args(argv(["version"])).verb == "version"
+    assert parse_args(argv(["--version"])).verb == "version"
+    assert parse_args(argv(["help"])).verb == "help"
+    assert parse_args(argv(["-h"])).verb == "help"
+}
+
+test "bad argument lists come back with a reason, never a crash" {
+    assert parse_args(argv([])).error == "no command"
+    assert parse_args(argv(["build"])).error == "no input file"
+    assert parse_args(argv(["frobnicate", "a.blood"])).error == "unknown command `frobnicate`"
+    assert parse_args(argv(["build", "a.blood", "--target"])).error == "`--target` needs a value"
+    assert parse_args(argv(["build", "a.blood", "-o"])).error == "`-o` needs a value"
+    assert parse_args(argv(["build", "a.blood", "--target", "wasm"])).error
+        == "--target must be `sol` or `yul`, not `wasm`"
+    assert parse_args(argv(["build", "a.blood", "b.blood"])).error == "more than one input file"
+    assert parse_args(argv(["build", "a.blood", "--fast"])).error == "unknown option `--fast`"
+}
+
+test "a good source lowers with exit code 0" {
+    let src = "namespace c\n@storage\npub struct State { pub a: u256 }\n"
+    let r = run_source("c.blood", src, "sol")
+    assert r.code == 0
+    assert r.text.contains("contract C {")
+}
+
+test "both targets come out of the same source" {
+    let src = "namespace c\n@storage\npub struct State { pub a: u256 }\n"
+    assert run_source("c.blood", src, "sol").text.contains("pragma solidity")
+    assert run_source("c.blood", src, "yul").text.contains("object \"C\" {")
+}
+
+test "a syntax error becomes a located diagnostic and exit code 1" {
+    let r = run_source("c.blood", "namespace c\n@storage\npub struct State { pub a: }\n", "sol")
+    assert r.code == 1
+    assert r.text.starts_with("c.blood:3:27: error: expected an identifier")
+    assert r.text.contains("pub struct State { pub a: }")
+    assert r.text.contains("^")
+}
+
+test "a construct outside the subset says so, with a location" {
+    let r = run_source("c.blood", "namespace c\npriv fn f() { while true { } }\n", "sol")
+    assert r.code == 1
+    assert r.text.contains("`while` is outside the Blood-EVM subset")
+}
+
+test "a lowering failure names the file" {
+    let r = run_source("c.blood", "namespace c\npub fn f() -> str { \"hi\" }\n", "yul")
+    assert r.code == 1
+    assert r.text.starts_with("c.blood: error:")
+}

@@ -1,0 +1,199 @@
+/// The Blood-EVM syntax tree.
+///
+/// Deliberately shallow: operators and literals keep their source spelling as `str`, because
+/// both backends re-render them and neither needs a numeric value at parse time. Keeping the
+/// text means a `0xdeadBEEF` address survives into the output exactly as written.
+///
+/// Tests: `parse_tests.blood`.
+namespace bloodity;
+
+/// A Blood-EVM type. `Named` covers user structs and enums, resolved later.
+@derive(std.Eq, std.Show)
+pub enum Type {
+    /// `u8` .. `u256`, in `bits`. Always a multiple of 8.
+    Uint { bits: u64 },
+    /// `i8` .. `i256`, in `bits`.
+    Int { bits: u64 },
+    Address,
+    Bool,
+    Bytes32,
+    /// Dynamic `bytes`.
+    Bytes,
+    /// Dynamic `str`, Solidity's `string`.
+    Text,
+    /// `Map<K, V>`.
+    Map { key: Box<Type>, value: Box<Type> },
+    /// `Vec<T>`, a dynamic array.
+    List { item: Box<Type> },
+    /// A user-declared struct or enum name.
+    Named { name: str },
+}
+
+/// An expression.
+@derive(std.Eq, std.Show)
+pub enum Expr {
+    /// A decimal integer, source spelling kept (`_` separators included).
+    Int { text: str },
+    /// A `0x` integer, source spelling kept.
+    Hex { text: str },
+    /// A string literal including its quotes.
+    Str { text: str },
+    Bool { value: bool },
+    /// A dotted path: `count`, `State.count`, `Sender.addr`.
+    Path { parts: Vec<str> },
+    /// `callee(args)`.
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// `base[key]`, a mapping or array read.
+    Index { base: Box<Expr>, key: Box<Expr> },
+    /// `!x` or `-x`; `op` is the source spelling.
+    Unary { op: str, operand: Box<Expr> },
+    /// `lhs op rhs`; `op` is the source spelling.
+    Binary { op: str, lhs: Box<Expr>, rhs: Box<Expr> },
+}
+
+/// A statement.
+@derive(std.Eq, std.Show)
+pub enum Stmt {
+    /// `let name: ty = value`. `ty` is `.None` when inferred.
+    Let { name: str, ty: Option<Type>, value: Expr },
+    /// `target op value`, where `op` is `=`, `+=`, `-=`, `*=` or `/=`.
+    Assign { target: Expr, op: str, value: Expr },
+    /// `assert cond`, optionally `else .ErrorName` to pick the revert reason.
+    Assert { cond: Expr, error: str },
+    /// `return value`, with an empty `Vec` standing for a bare `return`.
+    Return { value: Vec<Expr> },
+    /// `emit Name(args)`.
+    Emit { event: str, args: Vec<Expr> },
+    /// `fail .Name`, an unconditional revert.
+    Fail { error: str },
+    /// `if cond { then_body } else { else_body }`.
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    /// A bare expression, including the trailing expression that is a function's result.
+    Value { value: Expr },
+}
+
+/// A function or event parameter.
+@derive(std.Eq, std.Show)
+pub struct Param {
+    pub name: str
+    pub ty: Type
+    /// `@indexed`, meaningful only on event parameters.
+    pub indexed: bool
+}
+
+/// A field of the `@storage` struct.
+@derive(std.Eq, std.Show)
+pub struct Field {
+    pub name: str
+    pub ty: Type
+    /// `pub` fields get a Solidity public getter.
+    pub exported: bool
+    pub doc: str
+}
+
+/// How a function may touch chain state, derived from its `needs { .. }` clause.
+@derive(std.Eq, std.Show, Copy)
+pub enum Mutability {
+    /// No effects: `pure`.
+    Pure,
+    /// Reads storage or the environment: `view`.
+    View,
+    /// Writes storage: non-payable.
+    Write,
+    /// Accepts ether: `payable`.
+    Payable,
+}
+
+/// A function declaration.
+@derive(std.Eq, std.Show)
+pub struct Func {
+    pub name: str
+    pub doc: str
+    /// `pub` becomes `external`, `priv` becomes `internal`.
+    pub exported: bool
+    pub params: Vec<Param>
+    /// The return type, with an empty `Vec` standing for no return.
+    pub ret: Vec<Type>
+    /// The raw `needs { .. }` entries, e.g. `"mut Storage"`, `"Sender"`.
+    pub needs: Vec<str>
+    /// The `fails { .. }` error names.
+    pub fails: Vec<str>
+    pub body: Vec<Stmt>
+    /// Byte offset of the `fn` keyword, for diagnostics.
+    pub at: u64
+}
+
+/// An `event` declaration.
+@derive(std.Eq, std.Show)
+pub struct Event {
+    pub name: str
+    pub doc: str
+    pub params: Vec<Param>
+}
+
+/// A whole translation unit: one `namespace` is one contract.
+@derive(std.Eq, std.Show)
+pub struct Contract {
+    /// The `namespace` name, lowercase as written.
+    pub name: str
+    pub doc: str
+    pub storage: Vec<Field>
+    pub events: Vec<Event>
+    /// Error names declared in the `error` enum, each lowering to a Solidity custom error.
+    pub errors: Vec<str>
+    pub funcs: Vec<Func>
+}
+
+/// The declared mutability of a function, from its `needs { .. }` entries.
+///
+/// `Value` wins over everything (a payable function may also write), then `mut Storage`,
+/// then any read effect, and an empty clause is `pure`. An unrecognised effect is the
+/// parser's problem, not this function's.
+pub fn Func.mutability(f: Func) -> Mutability {
+    let writes = false
+    let reads = false
+    for n in f.needs {
+        if n == "Value" { return .Payable }
+        if n == "mut Storage" { writes = true }
+        if n == "Storage" || n == "Sender" || n == "Block" { reads = true }
+    }
+    if writes { .Write } else if reads { .View } else { .Pure }
+}
+
+/// The Solidity spelling of a type.
+pub fn Type.solidity(t: Type) -> str {
+    match t {
+        .Uint { bits } => "uint${bits}"
+        .Int { bits } => "int${bits}"
+        .Address => "address"
+        .Bool => "bool"
+        .Bytes32 => "bytes32"
+        .Bytes => "bytes"
+        .Text => "string"
+        .Map { key, value } => "mapping(${key.view().solidity()} => ${value.view().solidity()})"
+        .List { item } => "${item.view().solidity()}[]"
+        .Named { name } => name.clone()
+    }
+}
+
+/// Whether a type lives behind a pointer in Solidity and so needs a data location.
+pub fn Type.is_reference(t: Type) -> bool {
+    match t {
+        .Bytes => true
+        .Text => true
+        .List { .. } => true
+        .Map { .. } => true
+        _ => false
+    }
+}
+
+/// The width in bytes a value of this type occupies in one storage slot, or 32 if it fills one.
+pub fn Type.slot_bytes(t: Type) -> u64 {
+    match t {
+        .Uint { bits } => bits / 8
+        .Int { bits } => bits / 8
+        .Address => 20
+        .Bool => 1
+        _ => 32
+    }
+}

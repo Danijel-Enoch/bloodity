@@ -11,13 +11,27 @@ Blood is a general-purpose systems language: heap allocation, structured concurr
 services, the file system. The EVM has none of that. Transpiling *all* of Blood would
 mean writing an EVM-targeted garbage-free runtime and failing on 90% of real programs.
 
-Bloodity instead defines **Blood-EVM**: a strict subset of Blood syntax that already
-parses and type-checks as real Blood, chosen so every construct has an obvious,
-auditable mapping onto EVM semantics. You write real `.blood` files, `blood check`
-them with the real compiler, and Bloodity lowers them to `.sol` or `.yul`.
+Bloodity instead defines **Blood-EVM**: a Blood-shaped contract dialect, chosen so every
+construct has an obvious, auditable mapping onto EVM semantics.
 
-Anything outside the subset is a hard compile error with a span, never a silent
-mistranslation. That property is the product.
+Anything outside the dialect is a hard compile error with a line and a caret, never a
+silent mistranslation. That property is the product.
+
+### Blood-shaped, not yet Blood
+
+Blood-EVM is not valid Blood today, and the extension says so: examples are `.bevm`, not
+`.blood`. Exactly four things are missing, and they are all additive:
+
+| Missing | What it needs |
+|---|---|
+| `u8`..`u256`, `address`, `bytes32` | refinement types over Blood integers |
+| `Storage`, `Sender`, `Block`, `Value` | declared Blood services |
+| `event Name(..)` | a `@derive(Event)` on a struct, or a macro |
+| `assert c else .E` | a Blood-side spelling, or keep it dialect-only |
+
+A `blood-evm` support package supplying those turns every `.bevm` file into a real
+`.blood` file that `blood check` accepts. That is v0.3, and until it lands, claiming the
+real compiler checks the dialect would be false.
 
 ## The mapping
 
@@ -39,37 +53,57 @@ mistranslation. That property is the product.
 
 ## Phases
 
-### v0.1 — Front end and the Solidity backend
+### v0.1 — Front end and the Solidity backend ✅ shipped
 The walking skeleton: one real ERC-20 in, compiling Solidity out.
 
-- [ ] `lex` — tokenizer over the Blood-EVM subset (identifiers, numeric literals with
-      `_`, `0x`, strings, attributes, `//` and `///` comments, operators).
-- [ ] `ast` — declaration, statement and expression types.
-- [ ] `parse` — recursive-descent parser; Pratt loop for binary operators.
-- [ ] `diag` — diagnostics carrying byte spans, rendered with the offending line.
-- [ ] `emit_sol` — Solidity emitter: pragma, contract, state, events, errors, functions.
-- [ ] `cli` — `bloodity build FILE --target sol -o OUT`.
-- [ ] Golden tests: `tests/cases/*.blood` against `*.expected.sol`.
+- [x] `lex` — tokenizer over the dialect (identifiers, `_` and `0x` numerals, strings,
+      attributes, `//` and `///` comments, one- and two-byte operators).
+- [x] `ast` — declaration, statement and expression types.
+- [x] `parse` — recursive-descent parser; Pratt loop for binary operators.
+- [x] `sema` — scope resolution, local type inference, storage layout.
+- [x] `diag` — diagnostics carrying byte offsets, rendered with the line and a caret.
+- [x] `emit_sol` — pragma, contract, state, errors, events, constructor, functions,
+      NatSpec pass-through, precedence-minimal parentheses.
+- [x] `cli` — `bloodity build FILE --target sol|yul -o OUT`, and `bloodity check`.
+- [x] Tests covering every stage.
 
-**Done when** `bloodity build examples/erc20.blood --target sol | solc --bin -` succeeds.
+**Done:** `./bloodity build examples/erc20.bevm --target sol` compiles under `solc 0.8.20`.
 
-### v0.2 — The Yul backend
+### v0.2 — The Yul backend 🟡 mostly shipped
 Where the real work is. Solidity hides the ABI; Yul does not.
 
-- [ ] Storage layout: sequential slot assignment, `keccak256` mapping slots, packing
-      for types narrower than 32 bytes.
-- [ ] Calldata decoding per parameter type, with a length check per argument.
-- [ ] Return encoding; dynamic types (`bytes`, `string`) get a real head/tail layout.
-- [ ] Selector dispatcher: `shr(224, calldataload(0))` over a sorted switch.
-- [ ] Free-memory-pointer discipline, initialised to `0x80` in the constructor.
-- [ ] `object "C" { code { .. } object "C_deployed" { code { .. } } }` wrapping.
+- [x] Storage layout: sequential slot assignment and `keccak256(key . slot)` mapping slots,
+      nested to any depth.
+- [x] Calldata decoding per parameter, range-checked — a dirty high word **reverts** rather
+      than being masked, because a client sending one is sending a value it did not mean.
+- [x] Selector dispatcher over `shr(224, calldataload(0))`, with real keccak256 selectors.
+- [x] Getters for `pub` state, matching the ones Solidity synthesises — without them the two
+      backends would expose different ABIs from one source.
+- [x] Free-memory-pointer discipline, initialised to `0x80`.
+- [x] `object "C" { code { .. } object "C_deployed" { code { .. } } }` wrapping, with a
+      parameterless `init` as the constructor.
+- [x] Checked arithmetic by default, with a range check after narrow-width arithmetic.
+- [x] `logN` emission with real event topics.
+- [x] Only the helpers a contract actually references are emitted.
+- [x] **ABI parity harness** — `tools/verify.sh` compiles both outputs with `solc` and diffs
+      the selector tables. Both examples pass.
+- [ ] Return encoding for dynamic types (`bytes`, `string`, arrays): real head/tail layout.
+      Today these are a hard failure, not a wrong offset.
+- [ ] Constructor arguments appended after the runtime code.
+- [ ] Storage packing for types narrower than 32 bytes (today: one field per slot, which
+      over-allocates but cannot mispack).
+- [ ] Differential *execution*, not just ABI: run both outputs on the same calls.
 
-**Done when** the same ERC-20 lowered to Yul and to Solidity produce byte-identical
-*behaviour* under a differential test, and `solc --strict-assembly` accepts the Yul.
+**Done when** the Solidity and the Yul agree on behaviour under a differential test, not
+only on their ABI.
 
-### v0.3 — Types and semantics
-- [ ] Integer widths `u8`..`u256`, `i256`, with checked arithmetic by default and
-      `@overflow(wrap)` lowering to `unchecked`/raw `add`.
+### v0.3 — Real Blood, and the rest of the type system
+The claim on the tin becomes literally true.
+
+- [ ] `blood-evm` support package: `u8`..`u256`, `address` and `bytes32` as refinement
+      types; `Storage`, `Sender`, `Block` and `Value` as declared services; `event` as a
+      derive. Examples become `.blood` files that `blood check` and `blood test` accept.
+- [ ] `@overflow(wrap)` lowering to `unchecked` / raw `add`.
 - [ ] Fixed arrays, dynamic arrays, nested mappings, structs in storage and memory.
 - [ ] `event` declarations: indexed topics, non-indexed data, `log0`..`log4`.
 - [ ] Custom errors with ABI-encoded parameters.
@@ -92,9 +126,9 @@ The piece a hand-written Solidity port always gets wrong.
       out aliasing a storage struct while mutating it.
 
 ### v0.6 — Tooling and trust
-- [ ] `bloodity check` — subset conformance only, no output.
-- [ ] Source maps from Yul back to `.blood` byte spans.
-- [ ] `solc` round-trip harness in CI on every case.
+- [x] `bloodity check` — dialect conformance only, no output.
+- [x] `solc` round-trip harness, run in CI on every example.
+- [ ] Source maps from Yul back to source byte spans.
 - [ ] Differential fuzzing: Blood interpretation of a contract vs. its EVM execution,
       driven by Blood's own property testing and shrinking.
 - [ ] Gas snapshots per case, diffed per commit.
@@ -114,15 +148,16 @@ The piece a hand-written Solidity port always gets wrong.
 
 ```
 lex.blood        tokenizer
-ast.blood        syntax tree
+ast.blood        syntax tree, types, mutability
 parse.blood      recursive-descent parser
-diag.blood       spans and rendered errors
-layout.blood     storage slots and ABI layout
+sema.blood       scopes, local inference, storage layout
+abi.blood        canonical signatures, keccak selectors and topics
+diag.blood       byte offsets rendered as line, column and caret
 emit_sol.blood   Solidity backend
 emit_yul.blood   Yul backend
-cli.blood        argument parsing and file IO
-main.blood       entry point
-examples/        contracts in the subset
-tests/cases/     golden input/output pairs
+main.blood       CLI and entry point
+*_tests.blood    tests, beside what they test
+examples/*.bevm  contracts in the dialect
+tools/verify.sh  solc round-trip and ABI-parity harness
 docs/            the GitHub Pages site
 ```

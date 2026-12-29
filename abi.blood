@@ -1,0 +1,41 @@
+/// Contract ABI encoding: canonical signatures, 4-byte selectors and 32-byte event topics.
+///
+/// Selectors are computed with the real `std.crypto.keccak256`, not a placeholder, so the
+/// generated Yul dispatcher is callable by any ABI client without a separate selector table
+/// to keep in sync.
+///
+/// Tests: `abi_tests.blood`.
+namespace bloodity;
+
+/// The canonical ABI signature of a function, e.g. `transfer(address,uint256)`.
+pub fn signature(name: str, params: Vec<Param>) -> str fails { SemaError } {
+    let parts: Vec<str> = []
+    for p in params {
+        parts.push(abi_type(p.ty)?)
+    }
+    "${name}(${std.text.join(parts, ",")})"
+}
+
+/// The canonical ABI name of a type.
+///
+/// `mapping` has no ABI spelling, so a mapping in a signature is a lowering failure rather
+/// than something quietly dropped.
+pub fn abi_type(t: Type) -> str fails { SemaError } {
+    match t {
+        .Map { .. } => fail .Unsupported { what: "a mapping in an ABI signature" }
+        .Named { name } => fail .Unsupported { what: "the user type `${name}` in an ABI signature" }
+        .List { item } => "${abi_type(item.view())?}[]"
+        _ => t.solidity()
+    }
+}
+
+/// The 4-byte selector of an ABI signature, as `0x` hex.
+pub fn selector(sig: str) -> str {
+    let digest = std.crypto.keccak256(std.bytes.of_str(sig))
+    "0x${std.enc.hex_str(digest[0..4])}"
+}
+
+/// The full 32-byte keccak topic of an event signature, as `0x` hex.
+pub fn topic(sig: str) -> str {
+    "0x${std.enc.hex_32(std.crypto.keccak256(std.bytes.of_str(sig)))}"
+}

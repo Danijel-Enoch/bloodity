@@ -185,9 +185,9 @@
     <h1>Blood, straight to Solidity or Yul.</h1>
     <p class="lede">
       A transpiler written in <a href="https://blood-lang.org">Blood</a> that lowers a
-      Blood contract dialect to <strong>Solidity</strong> or <strong>Yul</strong> —
-      deriving <code>view</code>, <code>pure</code> and <code>storage</code> from the
-      language instead of asking you to annotate them.
+      Blood contract dialect to <strong>Solidity</strong> or <strong>Yul</strong> — one
+      source, two backends, <strong>the same ABI from both</strong>, checked against
+      <code>solc</code> on every commit.
     </p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/Danijel-Enoch/bloodity">Source on GitHub</a>
@@ -195,7 +195,9 @@
       <a class="btn" href="https://blood-lang.org">What is Blood?</a>
     </div>
     <p class="warn">
-      <strong>Pre-alpha.</strong> The lowering is unaudited and incomplete. Do not deploy its output.
+      <strong>Pre-alpha.</strong> The lowering is unaudited and incomplete. Do not deploy its
+      output. Blood-EVM is Blood-<em>shaped</em>, not yet valid Blood — see
+      <a href="#honest">what that means</a>.
     </p>
   </div>
 </header>
@@ -233,10 +235,52 @@
 
 <section>
   <div class="wrap">
+    <h2>Shipped in v0.1</h2>
+    <div class="why">
+      <div>
+        <h3>Both backends, one ABI</h3>
+        <p>
+          <code>tools/verify.sh</code> compiles each example with <code>solc</code> through
+          both backends and diffs the two selector tables, including the getters Solidity
+          synthesises for <code>public</code> state. Both examples pass. An ABI that drifts
+          between backends is the failure no emitter unit test would catch.
+        </p>
+      </div>
+      <div>
+        <h3>Real selectors, not placeholders</h3>
+        <p>
+          Selectors and event topics come from <code>std.crypto.keccak256</code>, so
+          <code>transfer(address,uint256)</code> is <code>0xa9059cbb</code> and the
+          <code>Transfer</code> topic is <code>0xddf252ad—</code> — both asserted in
+          the test suite against the published mainnet values.
+        </p>
+      </div>
+      <div>
+        <h3>Reverts, never masks</h3>
+        <p>
+          A calldata word with dirty high bits <em>reverts</em> instead of being truncated: a
+          client sending one is sending a value it did not mean. Arithmetic is checked by
+          default, and narrow widths get a range check after the operation.
+        </p>
+      </div>
+      <div>
+        <h3>Refusal over guesswork</h3>
+        <p>
+          A dynamic return type, a constructor argument, a <code>while</code> loop —
+          each is a hard error with a line and a caret, not a plausible-looking wrong offset.
+          78 tests, zero lint findings.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
     <h2>In and out</h2>
     <div class="cols">
       <figure>
-        <figcaption>counter.blood</figcaption>
+        <figcaption>counter.bevm</figcaption>
 <pre><b>namespace</b> counter
 
 @storage
@@ -260,7 +304,7 @@
       <figure>
         <figcaption>--target sol</figcaption>
 <pre><i>// SPDX-License-Identifier: MIT</i>
-<b>pragma solidity</b> ^0.8.24;
+<b>pragma solidity</b> ^0.8.20;
 
 <b>contract</b> Counter {
     <u>uint256</u> <b>public</b> count;
@@ -354,15 +398,19 @@
   <div class="wrap">
     <h2>Phases</h2>
     <ol class="phases">
-      <li><span class="ver">v0.1</span><span class="phase-b"><strong>Front end and Solidity</strong>
-        Lexer, AST, recursive-descent parser, spanned diagnostics, Solidity emitter, CLI,
-        golden tests. Done when a real ERC-20 lowers to Solidity that <code>solc</code> compiles.</span></li>
-      <li><span class="ver">v0.2</span><span class="phase-b"><strong>The Yul backend</strong>
-        Storage layout, calldata decoding, return encoding, the selector dispatcher, the
-        free-memory pointer. Done when Solidity and Yul output agree under a differential test.</span></li>
-      <li><span class="ver">v0.3</span><span class="phase-b"><strong>Types and semantics</strong>
-        <code>u8</code>..<code>u256</code> with checked arithmetic, arrays, nested mappings,
-        storage structs, events with indexed topics, parameterised custom errors.</span></li>
+      <li><span class="ver">v0.1</span><span class="phase-b"><strong>Front end and Solidity &nbsp;&middot;&nbsp; shipped</strong>
+        Lexer, AST, recursive-descent parser, local type inference, spanned diagnostics, the
+        Solidity emitter and the CLI. A real ERC-20 lowers to Solidity that
+        <code>solc 0.8.20</code> compiles.</span></li>
+      <li><span class="ver">v0.2</span><span class="phase-b"><strong>The Yul backend &nbsp;&middot;&nbsp; mostly shipped</strong>
+        Storage layout, range-checked calldata decoding, the dispatcher, synthesised getters,
+        checked arithmetic and <code>logN</code> all shipped, with ABI parity checked against
+        <code>solc</code> in CI. Open: dynamic return encoding, constructor arguments, slot
+        packing, and differential <em>execution</em> rather than only ABI.</span></li>
+      <li><span class="ver">v0.3</span><span class="phase-b"><strong>Real Blood, and the rest of the types</strong>
+        A <code>blood-evm</code> support package that makes the dialect valid Blood, so
+        <code>blood check</code> accepts it. Then arrays, storage structs and parameterised
+        custom errors.</span></li>
       <li><span class="ver">v0.4</span><span class="phase-b"><strong>Effects become mutability</strong>
         Infer <code>pure</code>/<code>view</code>/<code>payable</code> from <code>needs</code> —
         and assert the lowering cannot contradict it. <code>needs { Reentrant }</code> as the
@@ -372,12 +420,31 @@
         <code>memory</code> vs <code>calldata</code>, with Blood's own checker ruling out
         aliasing a storage struct while mutating it.</span></li>
       <li><span class="ver">v0.6</span><span class="phase-b"><strong>Tooling and trust</strong>
-        <code>bloodity check</code>, Yul source maps back to <code>.blood</code> spans, a
-        <code>solc</code> round-trip in CI, differential fuzzing, per-commit gas snapshots.</span></li>
+        <code>bloodity check</code> and the <code>solc</code> round-trip are in. Open: Yul source
+        maps back to source spans, differential fuzzing, per-commit gas snapshots.</span></li>
       <li><span class="ver">v1.0</span><span class="phase-b"><strong>Specified</strong>
         The subset written down in prose, every rejection documented with a suggested
         rewrite, and an external audit of the lowering itself.</span></li>
     </ol>
+  </div>
+</section>
+
+<section id="honest">
+  <div class="wrap">
+    <h2>Honest about the name</h2>
+    <p class="tight">
+      Blood-EVM is Blood-<em>shaped</em>, not yet Blood. <code>event</code>,
+      <code>u256</code>, <code>address</code> and the <code>Storage</code> /
+      <code>Sender</code> / <code>Block</code> effects are not things the real Blood compiler
+      knows. That is why the examples are <code>.bevm</code> and not <code>.blood</code>:
+      shipping them as <code>.blood</code> would imply <code>blood check</code> passes on
+      them, and it does not.
+    </p>
+    <p class="tight">
+      Closing the gap is a roadmap item with a known shape — a <code>blood-evm</code>
+      support package declaring the types as refinements and the effects as services. Until
+      it lands, the honest claim is the one on this page.
+    </p>
   </div>
 </section>
 
@@ -389,10 +456,13 @@
 <b>export</b> PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/Danijel-Enoch/bloodity &amp;&amp; <b>cd</b> bloodity
-blood test
+blood test          <i># 78 tests</i>
+blood lint          <i># 0 findings</i>
 blood build -o bloodity
 
-./bloodity build examples/counter.blood --target sol</pre>
+./bloodity build examples/counter.bevm --target sol
+./bloodity build examples/counter.bevm --target yul
+./tools/verify.sh   <i># solc round-trip + ABI parity</i></pre>
   </div>
 </section>
 

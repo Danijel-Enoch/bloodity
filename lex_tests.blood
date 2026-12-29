@@ -1,0 +1,76 @@
+namespace bloodity;
+
+priv fn kinds(src: str) -> Vec<Tok> fails { LexError } {
+    let out: Vec<Tok> = []
+    for t in lex(src)? {
+        out.push(t.kind)
+    }
+    out
+}
+
+test "words, numbers and operators" {
+    let src = "pub fn bump() -> u256 { count += 1 }"
+    let ks = kinds(src)?
+    assert ks[0] == Tok.Ident
+    assert ks[3] == Tok.LParen
+    assert ks[5] == Tok.Arrow
+    assert ks[9] == Tok.PlusAssign
+    assert ks[10] == Tok.Int
+    assert ks[ks.len() - 1] == Tok.End
+}
+
+test "two-byte operators beat one-byte ones" {
+    assert kinds("==")?[0] == Tok.EqEq
+    assert kinds("!=")?[0] == Tok.BangEq
+    assert kinds("<=")?[0] == Tok.LtEq
+    assert kinds("&&")?[0] == Tok.AndAnd
+    assert kinds("=>")?[0] == Tok.FatArrow
+    assert kinds("..")?[0] == Tok.DotDot
+    assert kinds("=")?[0] == Tok.Assign
+    assert kinds("<")?[0] == Tok.Lt
+}
+
+test "line comments vanish and doc comments survive" {
+    let ks = kinds("// gone\n/// kept\nx")?
+    assert ks.len() == 3
+    assert ks[0] == Tok.Doc
+    assert ks[1] == Tok.Ident
+}
+
+test "doc comment spans only its text" {
+    let src = "/// kept\nx"
+    let ts = lex(src)?
+    assert ts[0].text(src) == " kept"
+}
+
+test "hex and decimal literals" {
+    let src = "0xdeadBEEF 1_000 0"
+    let ts = lex(src)?
+    assert ts[0].kind == Tok.Hex
+    assert ts[0].text(src) == "0xdeadBEEF"
+    assert ts[1].kind == Tok.Int
+    assert ts[1].text(src) == "1_000"
+    assert ts[2].kind == Tok.Int
+}
+
+test "strings keep their quotes and skip escapes" {
+    let src = r#""a\"b" x"#
+    let ts = lex(src)?
+    assert ts[0].kind == Tok.Str
+    assert ts[0].text(src) == r#""a\"b""#
+    assert ts[1].kind == Tok.Ident
+}
+
+test "lexical failures carry a byte offset" {
+    assert try { kinds("x # y")? } is .Err(e) && e.at() == 2
+    assert try { kinds("\"oops")? } is .Err(e) && e.at() == 0
+    assert try { kinds("0x")? } is .Err(e) && e.at() == 0
+    assert try { kinds("let \u{e9} = 1")? } is .Err(e) && e.at() == 4
+}
+
+test "an empty source is just End" {
+    let ts = lex("")?
+    assert ts.len() == 1
+    assert ts[0].kind == Tok.End
+    assert ts[0].start == 0
+}

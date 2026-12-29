@@ -1,0 +1,186 @@
+/// Name resolution, local type inference and storage layout.
+///
+/// Both backends need to know what a name refers to — a storage field, a parameter, or a
+/// local — and what type an expression has, because Solidity needs a declared type on every
+/// local and Yul needs a slot number and a width. This is the smallest amount of semantics
+/// that buys both.
+///
+/// Tests: `sema_tests.blood`.
+namespace bloodity;
+
+/// A failure that is valid Blood but cannot be lowered.
+@derive(std.Eq, std.Show)
+pub enum SemaError {
+    /// A name with no binding in scope.
+    Unknown { name: str },
+    /// An expression whose type cannot be inferred; annotate the `let`.
+    Untyped { what: str },
+    /// A construct the lowering does not cover.
+    Unsupported { what: str },
+}
+
+/// A one-line description of a [[SemaError]].
+pub fn SemaError.message(e: SemaError) -> str {
+    match e {
+        .Unknown { name } => "`${name}` is not in scope"
+        .Untyped { what } => "cannot infer the type of ${what}; annotate the `let`"
+        .Unsupported { what } => "${what} cannot be lowered"
+    }
+}
+
+/// What a resolved name is, which decides how a backend reads it.
+@derive(std.Eq, std.Show, Copy)
+pub enum Binding {
+    /// A field of the `@storage` struct: an `sload` in Yul, a bare name in Solidity.
+    Storage,
+    /// A function parameter: calldata in Yul, a bare name in Solidity.
+    Param,
+    /// A `let` in the current function body.
+    Local,
+}
+
+/// The names visible inside one function body.
+pub struct Scope {
+    storage: Map<str, Type>
+    params: Map<str, Type>
+    locals: Map<str, Type>
+}
+
+/// Build the scope for `f` inside `c`. Locals are added as statements are walked.
+pub fn Scope.of(c: Contract, f: Func) -> Scope {
+    let storage: Map<str, Type> = Map.new()
+    for field in c.storage {
+        storage.insert(field.name.clone(), field.ty.clone())
+    }
+    let params: Map<str, Type> = Map.new()
+    for param in f.params {
+        params.insert(param.name.clone(), param.ty.clone())
+    }
+    Scope { storage: move storage, params: move params, locals: Map.new() }
+}
+
+/// Record a `let`.
+pub fn Scope.bind(mut s: Scope, name: str, ty: Type) {
+    s.locals.insert(name.clone(), ty.clone())
+}
+
+/// What kind of name this is, if it is one.
+pub fn Scope.binding(s: Scope, name: str) -> Option<Binding> {
+    if s.locals.contains(name) { return .Some(Binding.Local) }
+    if s.params.contains(name) { return .Some(Binding.Param) }
+    if s.storage.contains(name) { return .Some(Binding.Storage) }
+    .None
+}
+
+/// The type of a name.
+pub fn Scope.type_of(s: Scope, name: str) -> Type fails { SemaError } {
+    if s.locals.get_view(name) is .Some(t) { return t.to_owned() }
+    if s.params.get_view(name) is .Some(t) { return t.to_owned() }
+    if s.storage.get_view(name) is .Some(t) { return t.to_owned() }
+    fail .Unknown { name: name.clone() }
+}
+
+/// The storage name a path refers to, after dropping a leading `State.`.
+///
+/// `State.count` and `count` both name the field `count`; `a.b` on a struct value is not in
+/// the subset, so any remaining dot is a failure rather than a guess.
+pub fn path_name(parts: Vec<str>) -> str {
+    if parts.len() >= 2 && parts[0] == "State" {
+        parts[1].clone()
+    } else {
+        parts[0].clone()
+    }
+}
+
+/// The type of an expression.
+///
+/// Integer literals take `u256`, the only width an unannotated literal can safely assume on
+/// the EVM. Anything genuinely ambiguous fails rather than defaulting, so a wrong width is a
+/// compile error and not a silent truncation.
+pub fn Scope.infer(s: Scope, e: Expr) -> Type fails { SemaError } {
+    match e {
+        .Int { .. } => Type.Uint { bits: 256 }
+        .Hex { text } => if text.len() == 42 { Type.Address } else { Type.Uint { bits: 256 } }
+        .Str { .. } => Type.Text
+        .Bool { .. } => Type.Bool
+        .Path { parts } => {
+            if parts.len() == 1 || parts[0] == "State" {
+                s.type_of(path_name(parts))?
+            } else {
+                fail .Unsupported { what: "the path `${std.text.join(parts, ".")}`" }
+            }
+        }
+        .Index { base, key } => {
+            let _ = key
+            let outer = s.infer(base.view())?
+            match outer {
+                .Map { value, .. } => value.view().to_owned()
+                .List { item } => item.view().to_owned()
+                _ => fail .Unsupported { what: "indexing a ${outer.solidity()}" }
+            }
+        }
+        .Unary { op, operand } => {
+            if op == "!" { Type.Bool } else { s.infer(operand.view())? }
+        }
+        .Binary { op, lhs, .. } => {
+            if is_comparison(op) || op == "&&" || op == "||" {
+                Type.Bool
+            } else {
+                s.infer(lhs.view())?
+            }
+        }
+        .Call { callee, .. } => s.infer_call(callee.view())?
+    }
+}
+
+priv fn Scope.infer_call(s: Scope, callee: Expr) -> Type fails { SemaError } {
+    let _ = s
+    let .Path { parts } = callee else {
+        fail .Unsupported { what: "a call to a computed value" }
+    }
+    let joined = std.text.join(parts, ".")
+    match joined {
+        "Sender.addr" => Type.Address
+        "Sender.value" => Type.Uint { bits: 256 }
+        "Block.timestamp" => Type.Uint { bits: 256 }
+        "Block.number" => Type.Uint { bits: 256 }
+        "Block.chain_id" => Type.Uint { bits: 256 }
+        "keccak256" => Type.Bytes32
+        _ => fail .Untyped { what: "the call `${joined}(..)`" }
+    }
+}
+
+/// Whether `op` yields a `bool`.
+pub fn is_comparison(op: str) -> bool {
+    match op {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => true
+        _ => false
+    }
+}
+
+/// The storage slot of each `@storage` field, in declaration order.
+///
+/// One field per slot: packing types narrower than 32 bytes is v0.2, and over-allocating
+/// slots is safe where mispacking them is not.
+pub fn Contract.slots(c: Contract) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let slot: u64 = 0
+    for field in c.storage {
+        out.insert(field.name.clone(), slot)
+        slot = slot + 1
+    }
+    out
+}
+
+/// `counter` -> `Counter`, the contract name both backends use.
+pub fn contract_name(ns: str) -> str {
+    if ns.is_empty() {
+        return "Contract"
+    }
+    let head = ns.byte(0)
+    let upper = if head >= 'a' && head <= 'z' { head - 32 } else { head }
+    let out: str = ""
+    out.push(std.text.from_utf8_slice([upper]) ?? "")
+    out.push(ns[1..ns.len()])
+    out
+}

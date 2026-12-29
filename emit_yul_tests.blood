@@ -1,0 +1,151 @@
+namespace bloodity;
+
+priv const YUL_TOKEN: str = """
+namespace token
+
+@storage
+pub struct State {
+    pub totalSupply: u256
+    pub balanceOf: Map<address, u256>
+    priv owner: address
+}
+
+pub enum Error {
+    NotOwner,
+    InsufficientBalance,
+}
+
+event Transfer(@indexed from: address, @indexed to: address, value: u256)
+
+pub fn init() needs { mut Storage, Sender } {
+    State.owner = Sender.addr()
+}
+
+pub fn mint(to: address, amount: u256) needs { mut Storage, Sender } fails { NotOwner } {
+    assert Sender.addr() == State.owner else .NotOwner
+    State.totalSupply += amount
+    State.balanceOf[to] += amount
+    emit Transfer(0x0000000000000000000000000000000000000000, to, amount)
+}
+
+pub fn deposit() needs { mut Storage, Value, Sender } {
+    State.balanceOf[Sender.addr()] += Sender.value()
+}
+"""
+
+priv fn yul(src: str) -> str fails { ParseError, SemaError } {
+    emit_yul(parse(src)?)?
+}
+
+test "the object pair wraps creation and runtime code" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("object \"Token\" {")
+    assert out.contains("object \"Token_deployed\" {")
+    assert out.contains("datacopy(0, dataoffset(\"Token_deployed\"), datasize(\"Token_deployed\"))")
+    assert out.contains("return(0, datasize(\"Token_deployed\"))")
+}
+
+test "init runs in the creation code, not the dispatcher" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("        sstore(0x2, caller())")
+    assert !out.contains("fn_init")
+}
+
+test "the free memory pointer is initialised before dispatch" {
+    assert yul(YUL_TOKEN)?.contains("            mstore(0x40, 0x80)")
+}
+
+test "the dispatcher reads the selector and rejects short calldata" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("if lt(calldatasize(), 4) { revert(0, 0) }")
+    assert out.contains("switch shr(224, calldataload(0))")
+    assert out.contains("default { revert(0, 0) }")
+}
+
+test "selectors in the dispatcher are the real ABI selectors" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("case 0x40c10f19 { // mint(address,uint256)")
+    assert out.contains("case 0x18160ddd { // totalSupply()")
+    assert out.contains("case 0x70a08231 { // balanceOf(address)")
+}
+
+test "pub storage fields get the same getters Solidity synthesises" {
+    let out = yul(YUL_TOKEN)?
+    // A mapping getter takes one key per nesting level.
+    assert out.contains("let k_0 := validate_address(calldataload(0x4))")
+    assert out.contains("mstore(0, sload(mapping_slot(0x1, k_0)))")
+    // A private field gets no getter.
+    assert !out.contains("owner()")
+}
+
+test "non-payable functions reject ether and payable ones do not" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("case 0x40c10f19 { // mint(address,uint256)\n                if callvalue() { revert(0, 0) }")
+    assert out.contains("case 0xd0e30db0 { // deposit()\n                let a_0")
+        || out.contains("case 0xd0e30db0 { // deposit()\n                fn_deposit()")
+}
+
+test "arguments are decoded from fixed calldata words and range-checked" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("let a_0 := validate_address(calldataload(0x4))")
+    assert out.contains("let a_1 := calldataload(0x24)")
+}
+
+test "mapping slots follow the Solidity layout" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("function mapping_slot(slot, key) -> s {")
+    assert out.contains("s := keccak256(0x00, 0x40)")
+}
+
+test "arithmetic is checked, not wrapping" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("checked_add(sload(0x00), p_amount)")
+    assert out.contains("function checked_add(a, b) -> c {")
+    assert out.contains("if lt(c, a) { revert(0, 0) }")
+}
+
+test "a named error reverts with its 4-byte selector" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("revert_error(0x30cd7471)")
+    assert out.contains("mstore(0x00, shl(224, sel))")
+}
+
+test "emit becomes a logN with the real topic" {
+    let out = yul(YUL_TOKEN)?
+    assert out.contains("log3(m, 0x20, 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")
+}
+
+test "only the helpers the body uses are emitted" {
+    let plain = yul("namespace c\n@storage\npub struct State { priv a: u256 }\npub fn get() -> u256 needs { Storage } { State.a }")?
+    assert !plain.contains("function checked_add")
+    assert !plain.contains("function mapping_slot")
+    assert !plain.contains("function revert_error")
+}
+
+test "if-else uses a switch so the condition is evaluated once" {
+    let out = yul("namespace c\npriv fn f(x: u256) -> u256 { if x > 1 { return 2 } else { return 3 } }")?
+    assert out.contains("switch t_0")
+    assert out.contains("case 0 {")
+    assert out.contains("default {")
+}
+
+test "a void call is a statement, not a popped value" {
+    let out = yul("namespace c\npriv fn g() {}\npriv fn f() { g() }")?
+    assert out.contains("fn_g()")
+    assert !out.contains("pop(fn_g())")
+}
+
+test "a narrow uint is range-checked after arithmetic" {
+    let out = yul("namespace c\npriv fn f(x: u8) -> u8 { x + 1 }")?
+    assert out.contains("validate_uint(checked_add(p_x, 1), 8)")
+}
+
+test "dynamic return types are refused rather than mis-encoded" {
+    let r: Option<str> = try { yul("namespace c\npub fn f() -> str { \"hi\" }")? }
+    assert r.is_none()
+}
+
+test "constructor arguments are refused until the decoder lands" {
+    let r: Option<str> = try { yul("namespace c\npub fn init(x: u256) {}")? }
+    assert r.is_none()
+}

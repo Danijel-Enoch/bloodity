@@ -1,0 +1,38 @@
+/// A counter only its owner may bump.
+namespace counter
+
+@storage
+pub struct State {
+    /// How many times it has been bumped.
+    pub count: u256
+    /// Set once, in the constructor.
+    pub owner: address
+}
+
+pub enum Error {
+    NotOwner,
+}
+
+event Bumped(@indexed by: address, to: u256)
+
+/// Runs once, as the constructor.
+pub fn init() needs { mut Storage, Sender } {
+    State.owner = Sender.addr()
+}
+
+/// Anyone may read.
+pub fn get() -> u256 needs { Storage } {
+    State.count
+}
+
+/// Only the owner may write.
+pub fn bump() needs { mut Storage, Sender } fails { NotOwner } {
+    assert Sender.addr() == State.owner else .NotOwner
+    State.count += 1
+    emit Bumped(Sender.addr(), State.count)
+}
+
+/// Pure arithmetic: no storage, no environment.
+priv fn double(x: u256) -> u256 {
+    x * 2
+}

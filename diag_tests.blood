@@ -1,0 +1,27 @@
+namespace bloodity;
+
+test "offsets resolve to 1-based line and column" {
+    let src = "abc\ndefg\nhi"
+    assert line_col(src, 0) == LineCol { line: 1, col: 1 }
+    assert line_col(src, 2) == LineCol { line: 1, col: 3 }
+    assert line_col(src, 4) == LineCol { line: 2, col: 1 }
+    assert line_col(src, 6) == LineCol { line: 2, col: 3 }
+    assert line_col(src, 9) == LineCol { line: 3, col: 1 }
+}
+
+test "an offset past the end clamps to the last position" {
+    let src = "ab\ncd"
+    assert line_col(src, 999) == LineCol { line: 2, col: 3 }
+}
+
+test "the offending line comes back without its newline" {
+    let src = "one\ntwo\nthree"
+    assert line_at(src, 5) == "two"
+    assert line_at(src, 0) == "one"
+    assert line_at(src, 10) == "three"
+}
+
+test "a rendered diagnostic points at the column" {
+    let out = render("c.blood", "ab\nlet x\n", 7, "expected `=`")
+    assert out == "c.blood:2:5: error: expected `=`\n    let x\n        ^\n"
+}

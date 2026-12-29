@@ -1,0 +1,61 @@
+/// A minimal ERC-20. Function names are the ABI names, because Bloodity maps them one to one.
+namespace token
+
+@storage
+pub struct State {
+    pub totalSupply: u256
+    pub balanceOf: Map<address, u256>
+    pub allowance: Map<address, Map<address, u256>>
+    pub owner: address
+}
+
+pub enum Error {
+    NotOwner,
+    InsufficientBalance,
+    InsufficientAllowance,
+}
+
+event Transfer(@indexed from: address, @indexed to: address, value: u256)
+event Approval(@indexed owner: address, @indexed spender: address, value: u256)
+
+pub fn init() needs { mut Storage, Sender } {
+    State.owner = Sender.addr()
+}
+
+pub fn mint(to: address, amount: u256) needs { mut Storage, Sender } fails { NotOwner } {
+    assert Sender.addr() == State.owner else .NotOwner
+    State.totalSupply += amount
+    State.balanceOf[to] += amount
+    emit Transfer(0x0000000000000000000000000000000000000000, to, amount)
+}
+
+pub fn transfer(to: address, amount: u256) -> bool needs { mut Storage, Sender } fails { InsufficientBalance } {
+    move_balance(Sender.addr(), to, amount)
+    true
+}
+
+pub fn approve(spender: address, amount: u256) -> bool needs { mut Storage, Sender } {
+    State.allowance[Sender.addr()][spender] = amount
+    emit Approval(Sender.addr(), spender, amount)
+    true
+}
+
+pub fn transferFrom(from: address, to: address, amount: u256) -> bool
+        needs { mut Storage, Sender }
+        fails { InsufficientBalance, InsufficientAllowance } {
+    let allowed: u256 = State.allowance[from][Sender.addr()]
+    assert allowed >= amount else .InsufficientAllowance
+    State.allowance[from][Sender.addr()] = allowed - amount
+    move_balance(from, to, amount)
+    true
+}
+
+/// The one place balances change, so the invariant lives in one function.
+priv fn move_balance(from: address, to: address, amount: u256)
+        needs { mut Storage }
+        fails { InsufficientBalance } {
+    assert State.balanceOf[from] >= amount else .InsufficientBalance
+    State.balanceOf[from] -= amount
+    State.balanceOf[to] += amount
+    emit Transfer(from, to, amount)
+}

@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Cache the Blood toolchain and store
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ hashFiles('package.blood') }}
+          restore-keys: blood-${{ runner.os }}-
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: blood build -o bloodity
+
+      - name: Install solc
+        run: |
+          curl -fsSL -o /usr/local/bin/solc \
+            https://github.com/ethereum/solidity/releases/download/v0.8.20/solc-static-linux
+          chmod +x /usr/local/bin/solc
+          solc --version
+
+      # The claim that both backends agree is only worth anything if solc checks it.
+      - name: Verify every example through solc
+        run: ./tools/verify.sh
