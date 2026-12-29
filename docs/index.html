@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloodity — Blood to Solidity and Yul</title>
+<meta name="description" content="A transpiler written in Blood that compiles a Blood contract dialect straight to Solidity or Yul.">
+<meta property="og:title" content="Bloodity">
+<meta property="og:description" content="A transpiler written in Blood that compiles Blood straight to Solidity or Yul.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🩸</text></svg>">
+<style>
+  :root {
+    --bg: #0b0c0e;
+    --bg-2: #111316;
+    --line: #22262b;
+    --fg: #e8e9eb;
+    --fg-dim: #9aa0a8;
+    --fg-faint: #6b7178;
+    --accent: #e0384a;
+    --accent-dim: #8e2330;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+  a { color: var(--fg); text-decoration-color: var(--accent-dim); text-underline-offset: 3px; }
+  a:hover { text-decoration-color: var(--accent); }
+
+  /* ---- hero ---- */
+  header {
+    border-bottom: 1px solid var(--line);
+    background:
+      radial-gradient(60rem 24rem at 50% -8rem, rgba(224,56,74,.14), transparent 70%),
+      var(--bg);
+  }
+  .hero { padding: 88px 0 72px; }
+  .mark {
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 20px;
+  }
+  h1 {
+    font-size: clamp(38px, 7vw, 62px);
+    line-height: 1.04;
+    letter-spacing: -.03em;
+    margin: 0 0 20px;
+    font-weight: 650;
+  }
+  .lede {
+    font-size: clamp(17px, 2.4vw, 20px);
+    color: var(--fg-dim);
+    max-width: 58ch;
+    margin: 0 0 32px;
+  }
+  .lede strong { color: var(--fg); font-weight: 600; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn {
+    display: inline-block;
+    padding: 9px 18px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    font-size: 14px;
+    text-decoration: none;
+    color: var(--fg);
+    background: var(--bg-2);
+    transition: border-color .15s, background .15s;
+  }
+  .btn:hover { border-color: var(--accent-dim); background: #15171a; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 550; }
+  .btn.primary:hover { background: #c92f40; border-color: #c92f40; }
+
+  .warn {
+    margin-top: 36px;
+    padding: 12px 16px;
+    border-left: 2px solid var(--accent);
+    background: rgba(224,56,74,.07);
+    font-size: 14px;
+    color: var(--fg-dim);
+    border-radius: 0 5px 5px 0;
+  }
+  .warn strong { color: var(--fg); }
+
+  /* ---- sections ---- */
+  section { padding: 64px 0; border-bottom: 1px solid var(--line); }
+  section:last-of-type { border-bottom: 0; }
+  h2 {
+    font-size: 13px;
+    font-family: var(--mono);
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    margin: 0 0 28px;
+    font-weight: 500;
+  }
+  h3 { font-size: 19px; letter-spacing: -.01em; margin: 0 0 8px; font-weight: 600; }
+  p { margin: 0 0 16px; color: var(--fg-dim); }
+  p.tight { max-width: 64ch; }
+  code { font-family: var(--mono); font-size: .9em; }
+  :not(pre) > code {
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    padding: .1em .38em;
+    border-radius: 4px;
+    color: var(--fg);
+  }
+
+  .why { display: grid; gap: 28px; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 680px) { .why { grid-template-columns: 1fr; } }
+  .why h3 span { color: var(--accent); font-family: var(--mono); font-size: 14px; margin-right: 8px; }
+
+  /* ---- code ---- */
+  .cols { display: grid; gap: 14px; grid-template-columns: 1fr 1fr; align-items: start; }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+  figure { margin: 0; }
+  figcaption {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    padding: 0 0 8px 2px;
+  }
+  pre {
+    margin: 0;
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 16px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.6;
+    color: #cfd3d8;
+  }
+  pre b { color: var(--accent); font-weight: 500; }      /* keyword */
+  pre i { color: var(--fg-faint); font-style: normal; }  /* comment */
+  pre u { color: #e3b341; text-decoration: none; }       /* type */
+
+  /* ---- table ---- */
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 520px; }
+  th, td { text-align: left; padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    font-weight: 500;
+  }
+  td { color: var(--fg-dim); }
+  td:first-child { color: var(--fg); font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+
+  /* ---- phases ---- */
+  ol.phases { list-style: none; padding: 0; margin: 0; }
+  ol.phases li { padding: 16px 0 16px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 72px 1fr; gap: 20px; }
+  ol.phases li:last-child { border-bottom: 0; }
+  .ver { font-family: var(--mono); font-size: 13px; color: var(--accent); padding-top: 1px; }
+  .phase-b { color: var(--fg-dim); font-size: 14.5px; }
+  .phase-b strong { color: var(--fg); display: block; font-weight: 600; font-size: 16px; margin-bottom: 2px; }
+
+  footer { padding: 48px 0 64px; color: var(--fg-faint); font-size: 14px; }
+  footer a { color: var(--fg-dim); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap hero">
+    <p class="mark">Bloodity</p>
+    <h1>Blood, straight to Solidity or Yul.</h1>
+    <p class="lede">
+      A transpiler written in <a href="https://blood-lang.org">Blood</a> that lowers a
+      Blood contract dialect to <strong>Solidity</strong> or <strong>Yul</strong> —
+      deriving <code>view</code>, <code>pure</code> and <code>storage</code> from the
+      language instead of asking you to annotate them.
+    </p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/Danijel-Enoch/bloodity">Source on GitHub</a>
+      <a class="btn" href="https://github.com/Danijel-Enoch/bloodity/blob/main/ROADMAP.md">Roadmap</a>
+      <a class="btn" href="https://blood-lang.org">What is Blood?</a>
+    </div>
+    <p class="warn">
+      <strong>Pre-alpha.</strong> The lowering is unaudited and incomplete. Do not deploy its output.
+    </p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>Why</h2>
+    <p class="tight">
+      Not because Blood is a nicer syntax for Solidity. Because Blood already tracks, at
+      compile time, the two things Solidity makes you track by hand.
+    </p>
+    <div class="why">
+      <div>
+        <h3><span>01</span>Effects</h3>
+        <p>
+          A Blood function declares every service it touches in <code>needs { .. }</code>.
+          That clause <em>is</em> <code>pure</code> / <code>view</code> /
+          <code>payable</code> — derived, not annotated. And verified: a
+          <code>view</code> function that would emit an <code>sstore</code> is a
+          transpiler bug caught in the compiler, not an audit finding.
+        </p>
+      </div>
+      <div>
+        <h3><span>02</span>Ownership</h3>
+        <p>
+          Blood checks aliasing at compile time with no garbage collector and no lifetime
+          parameters. That check is what <code>storage</code> vs <code>memory</code> vs
+          <code>calldata</code> is approximating — so Bloodity derives the pointer
+          location too.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>In and out</h2>
+    <div class="cols">
+      <figure>
+        <figcaption>counter.blood</figcaption>
+<pre><b>namespace</b> counter
+
+@storage
+<b>pub struct</b> State {
+    <b>pub</b> count: <u>u256</u>
+    <b>pub</b> owner: <u>address</u>
+}
+
+<i>/// Anyone may read.</i>
+<b>pub fn</b> get() -> <u>u256</u> <b>needs</b> { Storage } {
+    State.count
+}
+
+<i>/// Only the owner may write.</i>
+<b>pub fn</b> bump() <b>needs</b> { <b>mut</b> Storage, Sender }
+                <b>fails</b> { NotOwner } {
+    <b>assert</b> Sender.addr() == State.owner
+    State.count += 1
+}</pre>
+      </figure>
+      <figure>
+        <figcaption>--target sol</figcaption>
+<pre><i>// SPDX-License-Identifier: MIT</i>
+<b>pragma solidity</b> ^0.8.24;
+
+<b>contract</b> Counter {
+    <u>uint256</u> <b>public</b> count;
+    <u>address</u> <b>public</b> owner;
+
+    <b>error</b> NotOwner();
+
+    <i>/// Anyone may read.</i>
+    <b>function</b> get() <b>external view</b>
+        <b>returns</b> (<u>uint256</u>) {
+        <b>return</b> count;
+    }
+
+    <i>/// Only the owner may write.</i>
+    <b>function</b> bump() <b>external</b> {
+        <b>if</b> (msg.sender != owner)
+            <b>revert</b> NotOwner();
+        count += 1;
+    }
+}</pre>
+      </figure>
+    </div>
+    <div class="cols" style="margin-top:14px">
+      <figure>
+        <figcaption>--target yul · dispatcher</figcaption>
+<pre><b>object</b> "Counter" {
+  <b>code</b> {
+    sstore(1, caller())
+    datacopy(0, dataoffset("Counter_deployed"),
+                datasize("Counter_deployed"))
+    <b>return</b>(0, datasize("Counter_deployed"))
+  }
+  <b>object</b> "Counter_deployed" {
+    <b>code</b> {
+      mstore(0x40, 0x80)
+      <b>switch</b> shr(224, calldataload(0))
+      <b>case</b> 0x6d4ce63c <i>// get()</i>
+      { mstore(0, sload(0)) <b>return</b>(0, 32) }
+      <b>case</b> 0xc0406226 <i>// bump()</i>
+      { bump() <b>return</b>(0, 0) }
+      <b>default</b> { <b>revert</b>(0, 0) }</pre>
+      </figure>
+      <figure>
+        <figcaption>--target yul · body</figcaption>
+<pre>      <b>function</b> bump() {
+        <b>if</b> iszero(eq(caller(), sload(1))) {
+          <i>// NotOwner()</i>
+          mstore(0, 0x30cd747100000000000000000000000000)
+          <b>revert</b>(0, 4)
+        }
+        <b>let</b> c := sload(0)
+        <b>let</b> n := add(c, 1)
+        <i>// checked: u256 overflow</i>
+        <b>if</b> lt(n, c) { <b>revert</b>(0, 0) }
+        sstore(0, n)
+      }
+    }
+  }
+}</pre>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>The mapping</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Blood</th><th>Solidity</th><th>Yul</th></tr></thead>
+        <tbody>
+          <tr><td>namespace token</td><td>contract Token</td><td>object "Token"</td></tr>
+          <tr><td>@storage struct State</td><td>state variables</td><td>sequential slots</td></tr>
+          <tr><td>pub fn f(..)</td><td>function f(..) external</td><td>selector arm</td></tr>
+          <tr><td>priv fn f(..)</td><td>function f(..) internal</td><td>plain function</td></tr>
+          <tr><td>needs { }</td><td>pure</td><td>no state opcodes</td></tr>
+          <tr><td>needs { Storage }</td><td>view</td><td>sload only</td></tr>
+          <tr><td>needs { mut Storage }</td><td>non-payable</td><td>sload + sstore</td></tr>
+          <tr><td>needs { Value }</td><td>payable</td><td>no callvalue guard</td></tr>
+          <tr><td>fails { Frozen }</td><td>revert Frozen()</td><td>revert with selector</td></tr>
+          <tr><td>Map&lt;address, u256&gt;</td><td>mapping(address =&gt; uint256)</td><td>keccak256(key . slot)</td></tr>
+          <tr><td>assert c</td><td>require(c)</td><td>if iszero(c) { revert }</td></tr>
+          <tr><td>ensures { r =&gt; .. }</td><td>post-condition assert</td><td>post-condition check</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Phases</h2>
+    <ol class="phases">
+      <li><span class="ver">v0.1</span><span class="phase-b"><strong>Front end and Solidity</strong>
+        Lexer, AST, recursive-descent parser, spanned diagnostics, Solidity emitter, CLI,
+        golden tests. Done when a real ERC-20 lowers to Solidity that <code>solc</code> compiles.</span></li>
+      <li><span class="ver">v0.2</span><span class="phase-b"><strong>The Yul backend</strong>
+        Storage layout, calldata decoding, return encoding, the selector dispatcher, the
+        free-memory pointer. Done when Solidity and Yul output agree under a differential test.</span></li>
+      <li><span class="ver">v0.3</span><span class="phase-b"><strong>Types and semantics</strong>
+        <code>u8</code>..<code>u256</code> with checked arithmetic, arrays, nested mappings,
+        storage structs, events with indexed topics, parameterised custom errors.</span></li>
+      <li><span class="ver">v0.4</span><span class="phase-b"><strong>Effects become mutability</strong>
+        Infer <code>pure</code>/<code>view</code>/<code>payable</code> from <code>needs</code> —
+        and assert the lowering cannot contradict it. <code>needs { Reentrant }</code> as the
+        only route to a mid-state external call.</span></li>
+      <li><span class="ver">v0.5</span><span class="phase-b"><strong>Ownership becomes memory safety</strong>
+        <code>move</code> / <code>mut</code> / borrow decide <code>storage</code> vs
+        <code>memory</code> vs <code>calldata</code>, with Blood's own checker ruling out
+        aliasing a storage struct while mutating it.</span></li>
+      <li><span class="ver">v0.6</span><span class="phase-b"><strong>Tooling and trust</strong>
+        <code>bloodity check</code>, Yul source maps back to <code>.blood</code> spans, a
+        <code>solc</code> round-trip in CI, differential fuzzing, per-commit gas snapshots.</span></li>
+      <li><span class="ver">v1.0</span><span class="phase-b"><strong>Specified</strong>
+        The subset written down in prose, every rejection documented with a suggested
+        rewrite, and an external audit of the lowering itself.</span></li>
+    </ol>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Build it</h2>
+    <p class="tight">Needs Blood 0.0.26+ and Clang 16+.</p>
+<pre>curl -fsSL https://blood-lang.org/install.sh | sh
+<b>export</b> PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/Danijel-Enoch/bloodity &amp;&amp; <b>cd</b> bloodity
+blood test
+blood build -o bloodity
+
+./bloodity build examples/counter.blood --target sol</pre>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    MIT licensed ·
+    <a href="https://github.com/Danijel-Enoch/bloodity">GitHub</a> ·
+    <a href="https://github.com/Danijel-Enoch/bloodity/blob/main/ROADMAP.md">Roadmap</a> ·
+    built with <a href="https://blood-lang.org">Blood</a>
+  </div>
+</footer>
+
+</body>
+</html>

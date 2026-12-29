@@ -1,0 +1,5 @@
+Package {
+    name: "bloodity"
+    version: "0.1.0"
+    entry: "bloodity.main"
+}
